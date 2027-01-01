@@ -247,7 +247,7 @@ done
 # DEVICE_PACKAGES 本体必须真实存在（omcproxy/pon-control/pe-offload/wfo）
 for name in omcproxy rtl9617c-pon-control rtl9617c-pe-offload kmod-rtl9617c-wfo; do
   [ -f "feeds/rtl9617c/$name/Makefile" ] || \
-    grep -rqs "^define Package/$name" feeds/rtl9617c feeds/rtl9617c_toys package/ 2>/dev/null || \
+    grep -rqsE "^define (Package|KernelPackage)/${name#kmod-}" feeds/rtl9617c feeds/rtl9617c_toys package/ 2>/dev/null || \
     { echo "::error::DEVICE_PACKAGE $name not found in tree/feeds"; fail=1; }
 done
 
