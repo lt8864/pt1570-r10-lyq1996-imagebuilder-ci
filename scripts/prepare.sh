@@ -238,7 +238,7 @@ fi
 while IFS= read -r sym; do
   grep -qx "${sym}=y" .config || { echo "::error::seed ${sym}=y dropped by defconfig (package missing in feeds?)"; fail=1; }
 done <<EOF
-$(grep -oE '^CONFIG_PACKAGE_[A-Za-z0-9_-]+' "$CONFIG_SEED" | sort -u)
+$(grep -E '^CONFIG_PACKAGE_[A-Za-z0-9_-]+=y$' "$CONFIG_SEED" | cut -d= -f1 | sort -u)
 EOF
 # PON LuCI 套件 =m 进 IB 仓库，打包时才选入；同样不能被静默丢弃。
 for sym in CONFIG_PACKAGE_luci-app-rtl9617c-pon CONFIG_PACKAGE_luci-i18n-rtl9617c-pon-zh-cn; do
@@ -246,8 +246,8 @@ for sym in CONFIG_PACKAGE_luci-app-rtl9617c-pon CONFIG_PACKAGE_luci-i18n-rtl9617
 done
 # DEVICE_PACKAGES 本体必须真实存在（omcproxy/pon-control/pe-offload/wfo）
 for name in omcproxy rtl9617c-pon-control rtl9617c-pe-offload kmod-rtl9617c-wfo; do
-  find package -maxdepth 4 -name Makefile -path "*/$name/*" | grep -q . || \
-    grep -rqs "^define Package/$name" package/feeds/rtl9617c package/ 2>/dev/null || \
+  [ -f "feeds/rtl9617c/$name/Makefile" ] || \
+    grep -rqs "^define Package/$name" feeds/rtl9617c feeds/rtl9617c_toys package/ 2>/dev/null || \
     { echo "::error::DEVICE_PACKAGE $name not found in tree/feeds"; fail=1; }
 done
 
