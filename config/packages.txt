@@ -54,7 +54,6 @@ kmod-usb-net-rndis
 kmod-veth
 kmod-wireguard
 libatomic
-libopenssl-conf
 libpthread
 librt
 libstdcpp
