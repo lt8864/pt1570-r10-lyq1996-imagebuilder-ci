@@ -1,0 +1,141 @@
+name: Package PT1570 firmware (ImageBuilder, pon+honk+doona)
+
+# 预编译包组装，不编译源码：下载 standalone ImageBuilder（build-imagebuilder
+# 一次全编产出并发布 release），make image 组装固件，几分钟完成。
+# IB 默认包集只有 DEFAULT+DEVICE_PACKAGES，LuCI/honk 等必须经 PACKAGES=
+# 显式加入，故包清单取 config/packages.txt（全编 config 的 =y 包）+ 输入附加包。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ib_url:
+        description: "ImageBuilder tarball URL (release asset; empty = latest imagebuilder-* release of this repo)"
+        required: false
+        default: ""
+      extra_packages:
+        description: "Extra packages (space separated)"
+        required: false
+        default: "luci-app-rtl9617c-pon luci-i18n-rtl9617c-pon-zh-cn"
+      honk_apk_url:
+        description: "Optional external honk apk URL to inject into IB packages/"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read  # 无 release 时下载 build-imagebuilder 的 IB artifact
+
+jobs:
+  package:
+    name: PT1570-R10-4GE image (pon+honk+doona)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout CI assets
+        uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - name: Resolve ImageBuilder URL
+        id: ib
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # 同 build-imagebuilder：根目录非 git 仓库，gh release list 需 GH_REPO
+          # 才能查到 imagebuilder-* release，否则永远回退 artifact。
+          GH_REPO: ${{ github.repository }}
+          IB_URL: ${{ inputs.ib_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="$IB_URL"
+          artifact_id=""
+          if [ -z "$url" ]; then
+            url="$(gh release list --limit 20 --json tagName -q '.[] | select(.tagName | startswith("imagebuilder-")) | .tagName' | head -n1 | xargs -r -I{} gh release view {} --json assets -q '.assets[] | select(.name | contains("imagebuilder")) | .url' | head -n1 || true)"
+          fi
+          if [ -z "$url" ]; then
+            # 回退：build-imagebuilder 已上传 IB artifact 但 release 发布失败时
+            # (run#2 52149355579)，直接用最新未过期 IB artifact，避免重跑全编。
+            artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false and (.name | startswith("pt1570-imagebuilder-")))] | sort_by(.created_at) | last | .id // empty')"
+          fi
+          if [ -z "$url" ] && [ -z "$artifact_id" ]; then
+            echo "::error::no ImageBuilder release or artifact found; run build-imagebuilder first or pass ib_url"; exit 1
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+          echo "IB url=$url artifact_id=$artifact_id"
+
+      - name: Cache ImageBuilder tarball
+        uses: actions/cache@v4
+        with:
+          path: ib.tarball
+          key: pt1570-ib-${{ hashFiles('ci/config/packages.txt') }}-${{ steps.ib.outputs.url }}-${{ steps.ib.outputs.artifact_id }}
+
+      - name: Download and extract ImageBuilder
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s ib.tarball ]; then
+            if [ -n "${{ steps.ib.outputs.artifact_id }}" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.ib.outputs.artifact_id }}/zip" > ib-artifact.zip
+              rm -rf ib-artifact && mkdir ib-artifact
+              unzip -o -q ib-artifact.zip -d ib-artifact
+              ls -lh ib-artifact/
+              count="$(find ib-artifact -maxdepth 1 -type f -name '*imagebuilder*' | wc -l)"
+              [ "$count" = "1" ] || { echo "::error::expected 1 imagebuilder tarball in artifact, got $count"; exit 1; }
+              mv "$(find ib-artifact -maxdepth 1 -type f -name '*imagebuilder*')" ib.tarball
+            else
+              curl -fL --retry 3 -o ib.tarball "${{ steps.ib.outputs.url }}"
+            fi
+          fi
+          ls -lh ib.tarball
+          mkdir -p ib
+          tar -xf ib.tarball -C ib --strip-components=1
+          ls ib
+          # 不要 make info | head：pipefail 下 head 关管道 -> Broken pipe 杀步 (package run#1)
+          make -C ib info > ib-info.txt
+          head -40 ib-info.txt
+          grep -q 'youhua_pt1570_r10_4ge' ib-info.txt
+
+      - name: Inject external honk apk (optional)
+        if: inputs.honk_apk_url != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          # APK 版 IB：.apk 放 packages/ 即被索引（target/imagebuilder/files/README.apk.md）
+          curl -fL --retry 3 -o ib/packages/honk-external.apk "${{ inputs.honk_apk_url }}"
+
+      - name: Assemble firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          # IB 默认包集含上游默认变体 dnsmasq-full/ip-tiny/firewall(fw3)，但全编
+          # 按 prepare 断言只编了 dnsmasq/ip-full/firewall4，IB 包仓库无前三者；
+          # 不用 -pkg 剔除默认集，apk 直接报 no such package (package run#2)。
+          pkgs="-dnsmasq-full -ip-tiny -firewall $(tr '\n' ' ' < ci/config/packages.txt) ${{ inputs.extra_packages }}"
+          echo "PACKAGES=$pkgs"
+          make -C ib image PROFILE="youhua_pt1570_r10_4ge" \
+            PACKAGES="$pkgs" \
+            FILES="$GITHUB_WORKSPACE/ci/files" \
+            BIN_DIR="$GITHUB_WORKSPACE/out" V=s
+
+      - name: Verify manifest contains pon+honk (doona embedded in honk via native-ui, no separate package)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh out/
+          manifest="$(ls out/*.manifest | head -n1)"
+          for p in honk honk-geodata luci-app-honk rtl9617c-pon-control luci-app-rtl9617c-pon vmlinux-btf-builtin kmod-sched-bpf kmod-veth; do
+            grep -E "^$p - " "$manifest" || { echo "::error::$p not in manifest"; cat "$manifest"; exit 1; }
+          done
+          grep -E '^honk - 0.1.0_beta8' "$manifest" || { echo "::error::honk version is not 0.1.0_beta8"; grep -E '^honk - ' "$manifest" || true; exit 1; }
+          sha256sum out/*-squashfs-sysupgrade.itb | tee out/SHA256SUMS
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt1570-r10-4ge-pon-honk-imagebuilder
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
