@@ -151,6 +151,27 @@ fi
 cp "$CONFIG_SEED" .config
 make defconfig
 
+# run #3/#4 教训：lyq1996 树自带 OpenWrt 原生 Rust 支持，defconfig 默认
+# 选上 USE_RUST_TOOLCHAIN，tools/rust 把宿主机工具链复制进
+# staging_dir/host/bin，package 编译 PATH 里 staging 的 cargo/rustc
+# 遮蔽 ~/.cargo/bin 的 rustup shim；那份 rustc 没有
+# aarch64-unknown-linux-musl 的 std，honk 编译 cfg-if 即报
+# can't find crate for `core`，白烧 toolchain 42 分钟。honk 用的是
+# rustup 里钉的 1.100.0，不需要 OpenWrt 原生 Rust 工具链：关掉它
+# 再 defconfig。关不掉（target 强制 select）只警告，workflow 在
+# honk 编译前删 staging 遮蔽二进制兜底。
+echo "rust toolchain symbols after first defconfig:"
+grep -E '^(# )?CONFIG_(USE_RUST_TOOLCHAIN|USE_RUST_HOST|PACKAGE_libstd-rust)(=| is not set)' .config || true
+if grep -qx 'CONFIG_USE_RUST_TOOLCHAIN=y' .config; then
+  sed -i -E 's@^CONFIG_USE_RUST_(TOOLCHAIN|HOST)=y@# CONFIG_USE_RUST_\1 is not set@' .config
+  make defconfig
+  echo "rust toolchain symbols after disabling USE_RUST_*:"
+  grep -E '^(# )?CONFIG_(USE_RUST_TOOLCHAIN|USE_RUST_HOST|PACKAGE_libstd-rust)(=| is not set)' .config || true
+  if grep -qx 'CONFIG_USE_RUST_TOOLCHAIN=y' .config; then
+    echo "::warning::CONFIG_USE_RUST_TOOLCHAIN still =y after disabling (forced select?); workflow will remove staging cargo/rustc shadowing before honk compile."
+  fi
+fi
+
 fail=0
 for sym in \
   CONFIG_TARGET_taurus \
