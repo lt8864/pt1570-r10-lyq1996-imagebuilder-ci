@@ -206,10 +206,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # honk 根目录 rust-toolchain.toml 要求 rustfmt+clippy。OpenWrt
+          # toplevel.mk 会 unexport RUSTUP_TOOLCHAIN，make 里 cargo shim
+          # 按该文件选工具链；组件缺失时 rustup 自动补装可能重装工具链
+          # 并丢掉 aarch64-musl target std（run #3: can't find crate
+          # for `core`，白烧 toolchain+kernel 约 70 分钟）。这里把文件
+          # 要求的组件与 target 一次装齐，再显式 target add + 断言，
+          # 让缺失在几分钟内暴露而不是 honk 编译时。
           rustup toolchain install "$RUST_STABLE" --profile minimal \
+            --component rustfmt --component clippy \
             --target aarch64-unknown-linux-musl
+          rustup target add aarch64-unknown-linux-musl \
+            --toolchain "$RUST_STABLE"
           rustup toolchain install "$RUST_EBPF" --profile minimal \
             --component rust-src --component llvm-tools
+          rustup target list --installed --toolchain "$RUST_STABLE" \
+            | grep -qx 'aarch64-unknown-linux-musl'
+          ls "$(rustup run "$RUST_STABLE" rustc --print sysroot)/lib/rustlib/"
           rustc --version
           cargo --version
           set -a
@@ -281,6 +294,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # run #3 教训：Install 步装了 aarch64-musl target，honk 编译时
+          # 却报 can't find crate for `core`。开编前再显式补装并断言，
+          # 中途被任何步骤动过工具链也能自愈/早失败。
+          rustup target add aarch64-unknown-linux-musl \
+            --toolchain "$RUST_STABLE"
+          rustup target list --installed --toolchain "$RUST_STABLE" \
+            | grep -qx 'aarch64-unknown-linux-musl'
+          ls "$(rustup run "$RUST_STABLE" rustc --print sysroot)/lib/rustlib/"
           if ! make package/honk/compile package/luci-app-honk/compile -j"$(nproc)"; then
             echo "::error::honk compile failed; rerunning single-thread verbose"
             make package/honk/compile -j1 V=s
