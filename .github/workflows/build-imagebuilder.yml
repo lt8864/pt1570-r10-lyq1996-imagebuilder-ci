@@ -302,6 +302,26 @@ jobs:
           rustup target list --installed --toolchain "$RUST_STABLE" \
             | grep -qx 'aarch64-unknown-linux-musl'
           ls "$(rustup run "$RUST_STABLE" rustc --print sysroot)/lib/rustlib/"
+          # run #3/#4 根因：lyq1996 原生 Rust 支持的 tools/rust 把宿主机
+          # 工具链复制进 staging_dir/host/bin，package 编译 PATH 里它
+          # 排在 ~/.cargo/bin 前面，遮蔽 rustup shim；那份 rustc 没有
+          # aarch64-musl std，cfg-if 即报 can't find crate for `core`。
+          # prepare 已尝试关 USE_RUST_TOOLCHAIN，这里再删遮蔽二进制
+          # 兜底（libstd-rust 未选时才删，选了说明有包真需要它）。
+          ls -l staging_dir/host/bin/cargo staging_dir/host/bin/rustc 2>/dev/null || true
+          if grep -qx 'CONFIG_PACKAGE_libstd-rust=y' .config; then
+            echo "::warning::libstd-rust selected; keeping staging cargo/rustc, honk may be shadowed"
+          else
+            rm -f staging_dir/host/bin/cargo staging_dir/host/bin/rustc
+          fi
+          # 开编前探针：目标 std 真能用才进 make，缺失几秒内暴露/自愈，
+          # 不要等 cargo 编到 cfg-if 才报 core 缺失。
+          sysroot="$(rustup run "$RUST_STABLE" rustc --print sysroot)"
+          ls "$sysroot/lib/rustlib/aarch64-unknown-linux-musl/lib/" | grep -E '^libcore-.*\.rlib$'
+          printf 'pub fn probe() {}\n' > /tmp/rust-probe.rs
+          rustc --edition 2021 --target aarch64-unknown-linux-musl \
+            --crate-type lib /tmp/rust-probe.rs -o /tmp/rust-probe.rlib
+          echo "rust target probe OK: aarch64-unknown-linux-musl std usable"
           if ! make package/honk/compile package/luci-app-honk/compile -j"$(nproc)"; then
             echo "::error::honk compile failed; rerunning single-thread verbose"
             make package/honk/compile -j1 V=s
@@ -365,6 +385,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 同 Compile honk 步：staging cargo/rustc 会遮蔽 rustup shim，
+          # world 若重编 honk 会再报 can't find crate for `core`。
+          if ! grep -qx 'CONFIG_PACKAGE_libstd-rust=y' .config; then
+            rm -f staging_dir/host/bin/cargo staging_dir/host/bin/rustc
+          fi
           make -j"$(nproc)"
           ccache -s || true
           df -h /
